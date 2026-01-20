@@ -5,7 +5,7 @@ import (
     "log"
     "time"
 
-    "github.com/Anant430/microservices/internal/sniffer"
+    "github.com/Anant430/microservices/internal/capture"
 )
 
 func main() {
