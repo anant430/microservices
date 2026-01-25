@@ -1,32 +1,64 @@
 package storage
 
 import (
-    "encoding/json"
-    "os"
+    "context"
+    "log"
+    "time"
+
+    "go.mongodb.org/mongo-driver/bson"
+    "go.mongodb.org/mongo-driver/mongo"
+    "go.mongodb.org/mongo-driver/mongo/options"
+
+    "github.com/Anant430/microservices/internal/model"
 )
 
-type PacketInfo struct {
-    SourceIP   string `json:"source_ip"`
-    DestIP     string `json:"dest_ip"`
-    URL        string `json:"url,omitempty"`
-    Method     string `json:"method,omitempty"`
-    StatusCode int    `json:"status_code,omitempty"`
-    SNI        string `json:"sni,omitempty"`
-    Timestamp  string `json:"timestamp"`
+var (
+    DB               *mongo.Database
+    trafficLogsColl  *mongo.Collection
+    uniqueDepsColl   *mongo.Collection
+)
+
+func InitMongo(uri string) {
+    ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+    defer cancel()
+
+    client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
+    if err != nil {
+        log.Fatal("Mongo connection failed:", err)
+    }
+
+    DB = client.Database("sniffer")
+    trafficLogsColl = DB.Collection("traffic_logs")
+    uniqueDepsColl = DB.Collection("unique_dependencies")
+
+    createIndexes()
 }
 
-func SaveToJSON(filename string, data PacketInfo) error {
-    file, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-    if err != nil {
-        return err
+func createIndexes() {
+    indexModel := []mongo.IndexModel{
+        {Keys: bson.D{{Key: "url", Value: 1}}},
+        {Keys: bson.D{{Key: "status_code", Value: 1}}},
+        {Keys: bson.D{{Key: "timestamp", Value: 1}}},
     }
-    defer file.Close()
-
-    jsonData, err := json.Marshal(data)
+    _, err := trafficLogsColl.Indexes().CreateMany(context.Background(), indexModel)
     if err != nil {
-        return err
+        log.Println("Failed to create indexes:", err)
     }
+}
 
-    _, err = file.Write(append(jsonData, '\n'))
+func InsertTrafficLog(log model.TrafficLog) error {
+    _, err := trafficLogsColl.InsertOne(context.Background(), log)
     return err
+}
+
+func QueryLogs(filter bson.M) ([]model.TrafficLog, error) {
+    cursor, err := trafficLogsColl.Find(context.Background(), filter)
+    if err != nil {
+        return nil, err
+    }
+    var results []model.TrafficLog
+    if err = cursor.All(context.Background(), &results); err != nil {
+        return nil, err
+    }
+    return results, nil
 }
