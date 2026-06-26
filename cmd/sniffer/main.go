@@ -2,13 +2,17 @@ package main
 
 import (
 	"flag"
-	"github.com/Anant430/microservices/api"
-	"github.com/Anant430/microservices/configs"
-	"github.com/Anant430/microservices/internal/capture"
-	"github.com/Anant430/microservices/internal/storage"
 	"log"
 	"net/http"
 	"time"
+
+	// "github.com/Anant430/microservices/api"
+	"github.com/Anant430/microservices/configs"
+	"github.com/Anant430/microservices/internal/capture"
+	"github.com/Anant430/microservices/internal/db"
+	"github.com/Anant430/microservices/internal/handler"
+	"github.com/Anant430/microservices/internal/storage"
+	"github.com/gorilla/mux"
 )
 
 func main() {
@@ -32,13 +36,19 @@ func main() {
 			log.Fatalf("Sniffer error: %v", err)
 		}
 	}()
-
+	log.Println("Sniffer started successfully")
 	mongoURI := configs.GetMongoURL()
 	storage.InitMongo(mongoURI)
 
-	http.HandleFunc("/insert", api.InsertLogHandler)
-	http.HandleFunc("/query", api.QueryLogsHandler)
-	http.HandleFunc("/healthz", api.MongoHealthCheck)
+    // Initialize Mongo connection here
+    mongoClient, err := db.NewMongoClient()
+    if err != nil {
+        log.Fatal(err)
+    }
+
+	r := mux.NewRouter()
+    h := &handler.Handler{DB: mongoClient}
+    handler.RegisterRoutes(r, h)
 
 	log.Println("Server started at :8080")
 	log.Fatal(http.ListenAndServe(":8080", nil))
