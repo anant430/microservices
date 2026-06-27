@@ -1,269 +1,333 @@
 # Microservices Network Traffic Sniffer
 
-A Go-based network traffic sniffer that captures, parses, and stores HTTP/HTTPS traffic data with monitoring capabilities using Prometheus and Grafana.
+A Go-based network traffic sniffer and HTTP/dependency logging service built with `gopacket`, `gorilla/mux`, and MongoDB, packaged with Docker Compose for local orchestration alongside Prometheus and Grafana.
 
-## Features
+---
 
-- 🔍 **Network Traffic Capture**: Real-time packet sniffing using `gopacket`
-- 🌐 **HTTP/HTTPS Protocol Support**: Parses HTTP and TLS traffic on configurable ports
-- 💾 **MongoDB Storage**: Persists captured traffic data and service dependencies
-- 📊 **Monitoring**: Integrated with Prometheus and Grafana for metrics visualization
-- 🐳 **Docker Support**: Fully containerized setup with Docker Compose
-- 🔌 **REST API**: Query captured traffic and service dependencies
+## Table of Contents
+
+- [Overview](#overview)
+- [Architecture](#architecture)
+- [Prerequisites](#prerequisites)
+- [Quick Start](#quick-start)
+  - [Running with Docker Compose](#running-with-docker-compose)
+  - [Running Locally](#running-locally)
+- [CLI Reference](#cli-reference)
+- [Configuration](#configuration)
+- [REST API](#rest-api)
+- [Data Models & Storage](#data-models--storage)
+- [Monitoring & Observability](#monitoring--observability)
+- [Project Structure](#project-structure)
+- [Known Limitations & Implementation Notes](#known-limitations--implementation-notes)
+- [Maintainer](#maintainer)
+
+---
+
+## Overview
+
+This service provides three primary capabilities:
+
+- **Packet Capture (`internal/capture`)**: Live TCP packet capture on a configured network interface using `gopacket/pcap` with BPF port filtering.
+- **Protocol Parsing (`internal/parser`)**: Lightweight payload inspection helpers for HTTP request/response lines (`ParseHTTP`) and TLS ClientHello SNI extraction (`ParseTLS`).
+- **Traffic & Dependency Storage API (`internal/handler`, `internal/db`, `internal/storage`)**: HTTP JSON endpoints backed by MongoDB for recording `TrafficLog` events, querying logs by URL, and tracking upserted domain dependencies.
+
+---
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    NIC["Network Interface (pcap)"] --> Capture["Packet Capture (internal/capture)"]
+    Capture -->|Raw TCP packets| Logs["Stdout Packet Logs"]
+    Parser["Protocol Parsers (internal/parser)"] -.->|HTTP / TLS SNI helpers| Capture
+
+    Client["API Clients / Microservices"] -->|HTTP :8080| Router["HTTP Handlers (internal/handler)"]
+    Router --> DB["MongoStore (internal/db)"]
+    DB --> Mongo[("MongoDB :27017")]
+
+    Prom["Prometheus :9090"] -->|Scrapes sniffer:8080| Router
+    Grafana["Grafana :3000"] -->|PromQL datasource| Prom
 ```
-┌─────────────┐
-│   Sniffer   │ ← Captures network packets
-└──────┬──────┘
-       │
-       ↓
-┌─────────────┐
-│   Parser    │ ← Parses HTTP/TLS protocols
-└──────┬──────┘
-       │
-       ↓
-┌─────────────┐
-│   Storage   │ ← Stores in MongoDB
-└──────┬──────┘
-       │
-       ↓
-┌─────────────┐     ┌─────────────┐
-│  REST API   │ ←→  │  Grafana    │
-└─────────────┘     └─────────────┘
-                           ↑
-                           │
-                    ┌──────┴──────┐
-                    │ Prometheus  │
-                    └─────────────┘
-```
+
+---
 
 ## Prerequisites
 
-- Go 1.24.3 or higher
-- Docker and Docker Compose
-- libpcap (for packet capture)
-  - **Linux**: `sudo apt-get install libpcap-dev`
+- **Go**: `1.24.3` or higher (declared in [`go.mod`](go.mod))
+- **Packet Capture Library (`libpcap`)**:
+  - **Linux (Debian/Ubuntu)**: `sudo apt-get install -y libpcap-dev`
   - **macOS**: `brew install libpcap`
-  - **Windows**: [WinPcap](https://www.winpcap.org/) or [Npcap](https://npcap.com/)
+  - **Windows**: [Npcap](https://npcap.com/) (recommended) or WinPcap
+- **MongoDB**: Local instance or Docker container on port `27017`
+- **Docker & Docker Compose** *(optional, for containerized stack)*
 
-## Installation
+---
 
-### Clone the Repository
-
-```bash
-git clone https://github.com/Anant430/microservices.git
-cd microservices
-```
-
-### Install Dependencies
-
-```bash
-go mod download
-```
-
-## Usage
+## Quick Start
 
 ### Running with Docker Compose
 
-The easiest way to run the entire stack:
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/anant430/microservices.git
+   cd microservices
+   ```
 
-```bash
-docker-compose up -d
-```
+2. Start the stack (`mongodb`, `prometheus`, `grafana`, `sniffer`):
+   ```bash
+   docker-compose up -d
+   ```
 
-This will start:
-- **MongoDB** on port `27017`
-- **Prometheus** on port `9090`
-- **Grafana** on port `3000`
-- **Sniffer** service with packet capture capabilities
+   Exposed service ports from [`docker-compose.yml`](docker-compose.yml):
+   | Service | Port | Notes |
+   | --- | --- | --- |
+   | `mongodb` | `27017` | Persists data to `./mongo-data` (git-ignored) |
+   | `prometheus` | `9090` | Configured via [`deployments/prometheus.yml`](deployments/prometheus.yml) |
+   | `grafana` | `3000` | Provisioned with Prometheus datasource |
+   | `sniffer` | `8080` *(internal)* | Built from [`deployments/Dockerfile.sniffer`](deployments/Dockerfile.sniffer) with `NET_ADMIN` |
+
+3. Inspect logs or stop the stack:
+   ```bash
+   docker-compose logs -f sniffer
+   docker-compose down
+   ```
 
 ### Running Locally
 
-1. **Start MongoDB** (or use Docker):
+1. **Start MongoDB**:
    ```bash
-   docker run -d -p 27017:27017 -v ./mongo-data:/data/db mongo
+   docker run -d --name sniffer-mongo -p 27017:27017 mongo
    ```
 
-2. **Run the Sniffer**:
+2. **Install Go dependencies**:
    ```bash
-   go run ./cmd/sniffer/main.go -iface <network-interface> -ports "80 or 443" -snaplen 1600 -timeout 30
+   go mod download
    ```
 
-   **Parameters**:
-   - `-iface`: Network interface to capture from (e.g., `eth0`, `en0`, `Wi-Fi`)
-   - `-ports`: BPF port filter (default: `"80 or 443"`)
-   - `-snaplen`: Snap length for packet capture (default: `1600`)
-   - `-timeout`: Timeout in seconds (default: `30`)
-
-   **Example**:
+3. **Discover your network interface name**:
+   Run the included interface discovery helper ([`test.go`](test.go)):
    ```bash
-   # Linux/macOS
-   sudo go run ./cmd/sniffer/main.go -iface eth0 -ports "80 or 443 or 8080"
-   
-   # Windows
-   go run ./cmd/sniffer/main.go -iface "Ethernet" -ports "80 or 443"
+   go run ./test.go
+   ```
+   Or inspect adapters directly:
+   - **Linux**: `ip link show`
+   - **macOS**: `ifconfig`
+   - **Windows (PowerShell)**: `Get-NetAdapter`
+
+4. **Run the sniffer & API server**:
+   ```bash
+   # Linux / macOS (root or CAP_NET_RAW/CAP_NET_ADMIN required for live capture)
+   sudo go run ./cmd/sniffer/main.go -iface eth0 -ports "80 or 443" -snaplen 1600 -timeout 30
+
+   # Windows (run PowerShell as Administrator; use the pcap device name from test.go)
+   go run ./cmd/sniffer/main.go -iface "\Device\NPF_{...}" -ports "80 or 443"
    ```
 
-   > **Note**: Root/admin privileges may be required for packet capture.
+5. **Build a binary**:
+   ```bash
+   go build -o sniffer ./cmd/sniffer
+   ```
 
-### Finding Your Network Interface
+---
 
-**Linux**:
-```bash
-ip link show
-```
+## CLI Reference
 
-**macOS**:
-```bash
-ifconfig
-```
+Flags defined in [`cmd/sniffer/main.go`](cmd/sniffer/main.go):
 
-**Windows**:
-```powershell
-Get-NetAdapter
-```
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `-iface` | `string` | `""` | Network interface name passed to `pcap.OpenLive` |
+| `-ports` | `string` | `"80 or 443"` | Port expression interpolated into BPF filter `tcp and port (<ports>)` |
+| `-snaplen` | `int` | `1600` | Maximum bytes captured per packet (`int32`) |
+| `-timeout` | `int` | `30` | Packet buffer timeout in seconds |
 
-## API Endpoints
-
-The sniffer exposes a REST API (configured via `gorilla/mux`):
-
-- `GET /api/events` - Retrieve captured network events
-- `GET /api/dependencies` - Query service dependencies
-- `GET /api/logs` - Access stored log entries
-
-> **Note**: See `internal/handler/handler.go` for complete API documentation.
-
-## Monitoring
-
-### Prometheus
-
-Access Prometheus at `http://localhost:9090` to:
-- View captured metrics
-- Run PromQL queries
-- Monitor sniffer performance
-
-### Grafana
-
-Access Grafana at `http://localhost:3000` (default credentials: `admin/admin`) to:
-- Visualize traffic patterns
-- Create custom dashboards
-- Set up alerts
-
-Pre-configured dashboards are available in `deployments/grafana/dashboards/`.
-
-## Project Structure
-
-```
-.
-├── cmd/
-│   └── sniffer/          # Main application entry point
-├── configs/              # Configuration management
-├── internal/
-│   ├── capture/          # Packet capture logic
-│   ├── db/               # Database connections
-│   ├── handler/          # HTTP API handlers
-│   ├── logging/          # Logging utilities
-│   ├── model/            # Data models
-│   ├── parser/           # Protocol parsers (HTTP, TLS)
-│   ├── storage/          # Storage layer
-│   └── utils/            # Utility functions
-├── deployments/
-│   ├── Dockerfile.sniffer
-│   ├── prometheus.yml
-│   └── grafana/          # Grafana provisioning
-├── docs/                 # Documentation
-├── mongo-data/           # MongoDB data directory
-└── docker-compose.yml
-```
+---
 
 ## Configuration
 
-### Environment Variables
+| Variable | Default | Used By | Notes |
+| --- | --- | --- | --- |
+| `MONGODB_URI` | `mongodb://localhost:27017` | [`configs/config.go`](configs/config.go) | Used by `storage.InitMongo` in `cmd/sniffer/main.go` |
 
-Configure the application using environment variables:
+- HTTP server listens on `:8080`.
+- See [Known Limitations & Implementation Notes](#known-limitations--implementation-notes) regarding `db.NewMongoClient()` and router wiring.
 
-- `MONGO_URI`: MongoDB connection string (default: `mongodb://localhost:27017`)
-- `MONGO_DATABASE`: Database name
-- `API_PORT`: REST API port (default: `8080`)
+---
 
-### MongoDB
+## REST API
 
-MongoDB configuration is handled in `configs/config.go`. Modify connection settings as needed.
+Routes defined in [`internal/handler/handler.go`](internal/handler/handler.go):
 
-## Development
+### `POST /insert`
 
-### Building
+Records a traffic log entry and updates the corresponding domain dependency when `url` starts with `http`.
 
-```bash
-go build -o sniffer ./cmd/sniffer
+**Request Body** (`application/json`):
+```json
+{
+  "source_ip": "10.0.0.12",
+  "dest_ip": "93.184.216.34",
+  "url": "http://example.com/health",
+  "method": "GET",
+  "status_code": 200
+}
 ```
 
-### Testing
-
-```bash
-go test ./...
+**Response** (`201 Created`):
+```json
+{"status":"ok"}
 ```
 
-## Data Models
-
-### Event
-Represents a captured network event with source/destination IPs, ports, protocols, and timestamps.
-
-### LogEntry
-Structured log entries for captured traffic analysis.
-
-### Dependencies
-Tracks inter-service communication patterns and dependencies.
-
-See `internal/model/` for complete model definitions.
-
-## Troubleshooting
-
-### Permission Denied Errors
-Packet capture requires elevated privileges:
+**Example**:
 ```bash
-# Linux/macOS
-sudo go run ./cmd/sniffer/main.go -iface eth0
-
-# Windows (run as Administrator)
-go run ./cmd/sniffer/main.go -iface "Ethernet"
+curl -X POST http://localhost:8080/insert \
+  -H "Content-Type: application/json" \
+  -d '{"source_ip":"10.0.0.12","dest_ip":"93.184.216.34","url":"http://example.com","method":"GET","status_code":200}'
 ```
 
-### No Packets Captured
-- Verify the correct network interface with `ifconfig` or `ip link`
-- Check BPF filter syntax
-- Ensure traffic is flowing on the specified ports
-- Verify firewall settings
+---
 
-### MongoDB Connection Issues
-- Ensure MongoDB is running: `docker ps`
-- Check connection string in `configs/config.go`
-- Verify network connectivity to MongoDB
+### `GET /query`
 
-## Contributing
+Queries stored traffic logs filtered by exact `url` match.
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+**Query Parameters**:
+- `url` *(string)* — exact URL to filter by (e.g., `http://example.com`)
 
-## License
+**Response** (`200 OK`, `application/json`):
+```json
+[
+  {
+    "source_ip": "10.0.0.12",
+    "dest_ip": "93.184.216.34",
+    "url": "http://example.com",
+    "method": "GET",
+    "status_code": 200,
+    "timestamp": "2026-07-06T12:00:00Z"
+  }
+]
+```
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+**Example**:
+```bash
+curl "http://localhost:8080/query?url=http://example.com"
+```
 
-## Acknowledgments
+---
 
-- [gopacket](https://github.com/google/gopacket) - Packet processing library
-- [MongoDB Go Driver](https://github.com/mongodb/mongo-go-driver) - MongoDB client
-- [Gorilla Mux](https://github.com/gorilla/mux) - HTTP router
-- [Prometheus](https://prometheus.io/) - Monitoring system
-- [Grafana](https://grafana.com/) - Analytics platform
+### `GET /dependencies`
 
-## Contact
+Returns all tracked external service dependencies from MongoDB.
 
-Anant430 - [GitHub Profile](https://github.com/Anant430)
+**Response** (`200 OK`, `application/json`):
+```json
+[
+  {
+    "domain": "example.com",
+    "first_seen": "0001-01-01T00:00:00Z",
+    "last_seen": "0001-01-01T00:00:00Z",
+    "total_requests": 0,
+    "status_codes": null
+  }
+]
+```
 
-Project Link: [https://github.com/Anant430/microservices](https://github.com/Anant430/microservices)
+**Example**:
+```bash
+curl http://localhost:8080/dependencies
+```
+
+---
+
+## Data Models & Storage
+
+The application defines models in [`internal/model/`](internal/model/):
+
+| Struct | File | Purpose |
+| --- | --- | --- |
+| `TrafficLog` | [`internal/model/model.go`](internal/model/model.go) | Primary HTTP/HTTPS traffic log document |
+| `UniqueDependency` | [`internal/model/model.go`](internal/model/model.go) | Aggregated dependency schema (`request_count`, `status_samples`) |
+| `ServiceHealth` | [`internal/model/model.go`](internal/model/model.go) | Reserved model for service health tracking |
+| `Dependency` | [`internal/model/dependencies.go`](internal/model/dependencies.go) | Dependency record returned by `MongoStore.GetAllDependencies` |
+| `TrafficEvent` | [`internal/model/event.go`](internal/model/event.go) | Normalized traffic event struct |
+| `LogEntry` | [`internal/model/log_entry.go`](internal/model/log_entry.go) | Structured log entry struct |
+
+**MongoDB Databases & Collections**:
+- `db.NewMongoClient()` ([`internal/db/mongo.go`](internal/db/mongo.go)) uses database `traffic_monitor` with collections `traffic_logs` and `unique_dependencies`.
+- `storage.InitMongo()` ([`internal/storage/storage.go`](internal/storage/storage.go)) connects to database `sniffer` and creates indexes on `traffic_logs` (`url`, `status_code`, `timestamp`).
+
+Additional model notes are available in [`docs/internal/model/`](docs/internal/model/model.md).
+
+---
+
+## Monitoring & Observability
+
+- **Prometheus**: Configured in [`deployments/prometheus.yml`](deployments/prometheus.yml) with a `10s` scrape interval targeting `sniffer:8080`. UI available at `http://localhost:9090`.
+- **Grafana**: Provisioned with the Prometheus datasource via [`deployments/grafana/datasources/datasource.yml`](deployments/grafana/datasources/datasource.yml). UI available at `http://localhost:3000`.
+
+---
+
+## Project Structure
+
+```text
+.
+├── cmd/
+│   └── sniffer/
+│       └── main.go                  # Entry point, flags, DB init, HTTP server
+├── configs/
+│   └── config.go                    # Environment config (MONGODB_URI)
+├── deployments/
+│   ├── Dockerfile.sniffer           # Go 1.24.3 container image for sniffer
+│   ├── prometheus.yml               # Prometheus scrape config
+│   └── grafana/
+│       ├── dashboards/
+│       │   └── dashboard.yml
+│       └── datasources/
+│           └── datasource.yml       # Prometheus datasource provisioning
+├── docs/
+│   └── internal/
+│       └── model/                   # Model reference docs
+├── internal/
+│   ├── capture/
+│   │   └── sniffer.go               # gopacket/pcap live TCP capture
+│   ├── db/
+│   │   ├── dependencies.go          # Dependency aggregation helpers
+│   │   └── mongo.go                 # MongoStore client & CRUD operations
+│   ├── handler/
+│   │   └── handler.go               # HTTP handlers (/insert, /query, /dependencies)
+│   ├── logging/
+│   │   └── logger.go                # File logger helper
+│   ├── model/                       # TrafficLog, Dependency, Event, LogEntry structs
+│   ├── parser/
+│   │   ├── http.go                  # HTTP line parser
+│   │   ├── parser.go                # TCP payload dispatcher (ports 80 / 443)
+│   │   └── tls.go                   # TLS ClientHello SNI parser
+│   ├── storage/
+│   │   └── storage.go               # Legacy global Mongo init & index setup
+│   └── utils/
+│       └── utils.go                 # RFC3339 timestamp helper
+├── docker-compose.yml               # Local stack (MongoDB, Prometheus, Grafana, Sniffer)
+├── go.mod
+├── go.sum
+├── output.json                      # Sample traffic log JSON array
+└── test.go                          # pcap network interface discovery utility
+```
+
+---
+
+## Known Limitations & Implementation Notes
+
+Before deploying to a production environment, address the following gaps present in the current codebase:
+
+1. **HTTP Router Binding ([`cmd/sniffer/main.go`](cmd/sniffer/main.go#L49-L54))**: `handler.RegisterRoutes(r, h)` registers routes on `r := mux.NewRouter()`, while `http.ListenAndServe(":8080", nil)` passes `nil` (`http.DefaultServeMux`) instead of `r`. Pass `r` to `http.ListenAndServe(":8080", r)` to expose `/insert`, `/query`, and `/dependencies`.
+2. **MongoDB URI & Dual Stores**: `storage.InitMongo(mongoURI)` uses `MONGODB_URI` (`sniffer` database), whereas `db.NewMongoClient()` hardcodes `"mongodb://localhost:27017"` (`traffic_monitor` database). In Docker Compose, `sniffer` needs `MONGODB_URI=mongodb://mongodb:27017` wired into `db.NewMongoClient()`.
+3. **Packet Capture & Parser Pipeline**: `internal/capture/sniffer.go` currently logs TCP 4-tuple lines (`[PACKET] ...`) and does not yet invoke `parser.ParsePacket` or persist captured packets automatically into `MongoStore`.
+4. **Prometheus `/metrics` Endpoint & Port Exposure**: [`deployments/prometheus.yml`](deployments/prometheus.yml) targets `sniffer:8080`, but no `/metrics` handler is registered yet and port `8080` is not published on the host in [`docker-compose.yml`](docker-compose.yml).
+5. **Authentication, TLS, & Tests**: API routes have no authentication/rate limiting, `Dockerfile.sniffer` runs `go run` rather than a compiled binary, `docker-compose.yml` mounts `./mongo-data` while declaring an unused `mongo_data` volume, and no `*_test.go` unit/integration tests or `LICENSE` file exist yet.
+
+---
+
+## Maintainer
+
+- **Anant430** — [GitHub Profile](https://github.com/anant430)
+- **Repository**: [github.com/anant430/microservices](https://github.com/anant430/microservices)
