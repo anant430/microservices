@@ -203,7 +203,7 @@ Queries stored traffic logs filtered by exact `url` match.
     "url": "http://example.com",
     "method": "GET",
     "status_code": 200,
-    "timestamp": "2026-07-06T12:00:00Z"
+    "timestamp": "2026-06-27T12:00:00Z"
   }
 ]
 ```
